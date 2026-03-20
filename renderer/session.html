@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'self';
+  script-src 'self' 'unsafe-inline';
+  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+  font-src 'self' https://fonts.gstatic.com;
+  media-src 'self' mediastream: blob:;
+  connect-src ws://localhost:* http://localhost:* wss://* https://*;
+">
+<title>Sessão Remota — RemoteAccess</title>
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --accent: #00e5b4;
+  --bg: #000;
+  --mono: 'Space Mono', monospace;
+}
+
+html, body { height: 100%; background: #000; overflow: hidden; }
+#titlebar {
+  -webkit-app-region: drag;
+  height: 36px; background: #0a0a0a;
+  border-bottom: 1px solid #1a1a2e;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 14px;
+  position: fixed; top: 0; left: 0; right: 0; z-index: 100;
+}
+.winctrls { -webkit-app-region: no-drag; display: flex; gap: 7px; }
+.winctrls button { width: 12px; height: 12px; border-radius: 50%; border: none; cursor: pointer; }
+.btn-close { background: #ff5f57; }
+.btn-min   { background: #febc2e; }
+
+.tb-info { display: flex; align-items: center; gap: 12px; font-family: var(--mono); font-size: 11px; color: #555; -webkit-app-region: no-drag; }
+.tb-info .conn-state { color: var(--accent); }
+.stat-pill { padding: 2px 8px; border-radius: 3px; background: #111; border: 1px solid #1e1e2e; font-size: 10px; }
+.stat-pill span { color: #ccc; margin-left: 4px; }
+
+/* ── Video container ───────────────────────────────────────────────────── */
+#video-wrap {
+  position: fixed; top: 36px; left: 0; right: 0; bottom: 0;
+  display: flex; align-items: center; justify-content: center;
+  background: #000;
+  cursor: none; /* hide cursor — show custom */
+}
+
+#remote-video {
+  max-width: 100%; max-height: 100%;
+  width: 100%; height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+/* ── Custom remote cursor ──────────────────────────────────────────────── */
+#remote-cursor {
+  position: fixed; width: 16px; height: 16px; pointer-events: none; z-index: 200;
+  transform: translate(-2px, -2px);
+}
+#remote-cursor::before {
+  content: '';
+  position: absolute; inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  animation: cursorPulse 1.5s ease infinite;
+}
+@keyframes cursorPulse { 50% { transform: scale(1.4); opacity: .5; } }
+
+/* ── Overlay (connecting/waiting) ─────────────────────────────────────── */
+#overlay {
+  position: fixed; inset: 36px 0 0 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: #000; gap: 14px; z-index: 50;
+}
+.spinner {
+  width: 44px; height: 44px; border: 2px solid #1e1e2e;
+  border-top-color: var(--accent); border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+#overlay h3 { font-family: var(--mono); font-size: 14px; color: #ccc; }
+#overlay p  { font-size: 12px; color: #555; }
+
+/* ── Toolbar (hover) ──────────────────────────────────────────────────── */
+#toolbar {
+  position: fixed; bottom: 0; left: 50%; transform: translateX(-50%);
+  display: flex; gap: 8px; padding: 10px 16px; align-items: center;
+  background: rgba(10,10,20,.9); border: 1px solid #1e1e2e;
+  border-radius: 12px 12px 0 0; backdrop-filter: blur(12px);
+  opacity: 0; transition: opacity .2s; z-index: 100;
+}
+#toolbar:hover, #video-wrap:hover #toolbar { opacity: 1; }
+.tb-btn {
+  padding: 7px 14px; border-radius: 6px; border: 1px solid #1e1e2e;
+  background: #111; color: #aaa; font-family: var(--mono); font-size: 11px;
+  cursor: pointer; transition: all .15s;
+}
+.tb-btn:hover { color: #fff; border-color: #333; background: #1e1e2e; }
+.tb-btn.danger { color: #ff4757; border-color: rgba(255,71,87,.3); }
+.tb-btn.danger:hover { background: rgba(255,71,87,.15); }
+
+/* ── Notification toast ───────────────────────────────────────────────── */
+#notif {
+  position: fixed; top: 48px; right: 16px; z-index: 200;
+  padding: 10px 16px; border-radius: 6px;
+  background: rgba(0,229,180,.1); border: 1px solid rgba(0,229,180,.3);
+  color: var(--accent); font-family: var(--mono); font-size: 11px;
+  opacity: 0; transform: translateY(-8px); transition: all .2s;
+  pointer-events: none;
+}
+#notif.show { opacity: 1; transform: translateY(0); }
+
+/* ── Input capture toggle ─────────────────────────────────────────────── */
+.input-on  { color: var(--accent) !important; border-color: rgba(0,229,180,.3) !important; }
+</style>
+</head>
+<body>
+
+<div id="titlebar">
+  <div class="tb-info">
+    <span style="color:#444;font-size:10px;letter-spacing:2px">REMOTE SESSION</span>
+    <span class="conn-state" id="conn-state">CONNECTING</span>
+    <div class="stat-pill">RTT<span id="tb-rtt">--</span> ms</div>
+    <div class="stat-pill">FPS<span id="tb-fps">--</span></div>
+    <div class="stat-pill">RX<span id="tb-rx">0</span> KB</div>
+  </div>
+  <div class="winctrls">
+    <button class="btn-min" onclick="window.electronAPI?.minimize()" title="Minimizar"></button>
+    <button class="btn-close" onclick="disconnectAndClose()" title="Encerrar sessão"></button>
+  </div>
+</div>
+
+<div id="video-wrap">
+  <video id="remote-video" autoplay playsinline></video>
+  <div id="toolbar">
+    <button class="tb-btn" id="btn-input-toggle" onclick="toggleInput()">⌨ Controle: OFF</button>
+    <button class="tb-btn" onclick="toggleFullscreen()">⤢ Fullscreen</button>
+    <button class="tb-btn" onclick="sendCtrlAltDel()">Ctrl+Alt+Del</button>
+    <button class="tb-btn danger" onclick="disconnectAndClose()">✕ Encerrar</button>
+  </div>
+</div>
+
+<div id="remote-cursor"></div>
+
+<div id="overlay">
+  <div class="spinner"></div>
+  <h3 id="overlay-title">Aguardando stream...</h3>
+  <p id="overlay-sub">Conectando ao host remoto</p>
+</div>
+
+<div id="notif" id="notif"></div>
+
+<script src="js/state.js"></script>
+<script src="js/signaling.js"></script>
+<script src="js/webrtc.js"></script>
+<script>
+const eAPI = window.electronAPI || {};
+
+let inputEnabled = false;
+let videoEl = null;
+let cursorEl = null;
+let sessionId = null;
+let webrtc = null;
+let signaling = null;
+
+// ── Init ────────────────────────────────────────────────────────────────────
+window.addEventListener('DOMContentLoaded', async () => {
+  videoEl  = document.getElementById('remote-video');
+  cursorEl = document.getElementById('remote-cursor');
+
+  // If we have a stream from the opener window (same-process)
+  if (window.opener && window.opener._remoteStream) {
+    attachStream(window.opener._remoteStream);
+  }
+
+  // Try to get stream/session from parent state
+  if (window.opener) {
+    const parentState = window.opener.state?.get();
+    sessionId = window.opener._clientSessionId || parentState?.sessionId;
+    signaling  = window.opener.signaling;
+    webrtc     = window.opener._webrtc;
+
+    if (webrtc) {
+      webrtc.onTrack((ev) => attachStream(ev.streams[0]));
+      webrtc.onStats(updateStats);
+      webrtc.onStateChange(({ state }) => {
+        document.getElementById('conn-state').textContent = state.toUpperCase();
+        if (state === 'connected') {
+          document.getElementById('overlay').style.display = 'none';
+          notify('Sessão estabelecida!');
+        }
+        if (state === 'failed' || state === 'closed') {
+          document.getElementById('overlay-title').textContent = 'Conexão encerrada';
+          document.getElementById('overlay-sub').textContent  = 'A sessão foi finalizada.';
+          document.getElementById('overlay').style.display    = 'flex';
+        }
+      });
+    }
+
+    // If stream already exists
+    if (window.opener._remoteStream) {
+      attachStream(window.opener._remoteStream);
+    }
+  }
+});
+
+function attachStream(stream) {
+  videoEl.srcObject = stream;
+  videoEl.play().catch(() => {});
+  document.getElementById('overlay').style.display = 'none';
+  document.getElementById('conn-state').textContent = 'CONNECTED';
+  notify('Recebendo tela remota');
+}
+
+// ── Stats ───────────────────────────────────────────────────────────────────
+function updateStats({ rtt, framesPerSecond, bytesReceived }) {
+  document.getElementById('tb-rtt').textContent = rtt ?? '--';
+  document.getElementById('tb-fps').textContent = framesPerSecond ? Math.round(framesPerSecond) : '--';
+  document.getElementById('tb-rx').textContent  = Math.round((bytesReceived || 0) / 1024);
+}
+
+// ── Input capture ────────────────────────────────────────────────────────────
+function toggleInput() {
+  inputEnabled = !inputEnabled;
+  const btn = document.getElementById('btn-input-toggle');
+  btn.textContent = '⌨ Controle: ' + (inputEnabled ? 'ON' : 'OFF');
+  btn.classList.toggle('input-on', inputEnabled);
+  if (inputEnabled) {
+    document.getElementById('video-wrap').addEventListener('mousemove', onMouseMove);
+    document.getElementById('video-wrap').addEventListener('click', onMouseClick);
+    document.getElementById('video-wrap').addEventListener('contextmenu', onRightClick);
+    document.getElementById('video-wrap').addEventListener('wheel', onWheel);
+    document.addEventListener('keydown', onKeyDown);
+  } else {
+    document.getElementById('video-wrap').removeEventListener('mousemove', onMouseMove);
+    document.getElementById('video-wrap').removeEventListener('click', onMouseClick);
+    document.getElementById('video-wrap').removeEventListener('contextmenu', onRightClick);
+    document.getElementById('video-wrap').removeEventListener('wheel', onWheel);
+    document.removeEventListener('keydown', onKeyDown);
+  }
+  notify('Controle remoto: ' + (inputEnabled ? 'ATIVO' : 'INATIVO'));
+}
+
+// ── Input event helpers ──────────────────────────────────────────────────────
+function getScaledCoords(e) {
+  const rect = videoEl.getBoundingClientRect();
+  const vw = videoEl.videoWidth  || rect.width;
+  const vh = videoEl.videoHeight || rect.height;
+  const scaleX = vw / rect.width;
+  const scaleY = vh / rect.height;
+  const x = Math.round((e.clientX - rect.left) * scaleX);
+  const y = Math.round((e.clientY - rect.top)  * scaleY);
+  return { x, y, scaleX, scaleY };
+}
+
+function onMouseMove(e) {
+  const { x, y } = getScaledCoords(e);
+  // Move custom cursor dot
+  cursorEl.style.left = e.clientX + 'px';
+  cursorEl.style.top  = e.clientY + 'px';
+  // Send to host via WebRTC data channel (low-latency) or WS fallback
+  webrtc?.sendInput({ type: 'mousemove', x, y });
+  eAPI.sendMouseMove?.({ x, y });
+}
+
+function onMouseClick(e) {
+  const { x, y } = getScaledCoords(e);
+  webrtc?.sendInput({ type: 'mouseclick', x, y, button: 'left' });
+  eAPI.sendMouseClick?.({ x, y, button: 'left' });
+}
+
+function onRightClick(e) {
+  e.preventDefault();
+  const { x, y } = getScaledCoords(e);
+  webrtc?.sendInput({ type: 'mouseclick', x, y, button: 'right' });
+  eAPI.sendMouseClick?.({ x, y, button: 'right' });
+}
+
+function onWheel(e) {
+  webrtc?.sendInput({ type: 'scroll', deltaY: e.deltaY });
+  eAPI.sendScroll?.({ deltaY: e.deltaY });
+}
+
+function onKeyDown(e) {
+  // Don't capture system shortcuts
+  if (e.metaKey && ['r','w','t'].includes(e.key.toLowerCase())) return;
+  e.preventDefault();
+  const event = { type: 'keypress', key: e.key, code: e.code, modifiers: [] };
+  if (e.ctrlKey)  event.modifiers.push('ctrl');
+  if (e.altKey)   event.modifiers.push('alt');
+  if (e.shiftKey) event.modifiers.push('shift');
+  webrtc?.sendInput(event);
+  eAPI.sendKeyPress?.(event);
+}
+
+function sendCtrlAltDel() {
+  const event = { type: 'keypress', key: 'Delete', code: 'Delete', modifiers: ['ctrl','alt'] };
+  webrtc?.sendInput(event);
+  eAPI.sendKeyPress?.(event);
+  notify('Ctrl+Alt+Del enviado');
+}
+
+// ── Fullscreen ────────────────────────────────────────────────────────────────
+function toggleFullscreen() {
+  if (!document.fullscreenElement) document.documentElement.requestFullscreen();
+  else document.exitFullscreen();
+}
+
+// ── Disconnect ────────────────────────────────────────────────────────────────
+function disconnectAndClose() {
+  if (sessionId && signaling?.connected) {
+    signaling.send('DISCONNECT', { sessionId, reason: 'CLIENT_CLOSED' });
+  }
+  webrtc?.destroy();
+  window.close();
+}
+
+// ── Notify ────────────────────────────────────────────────────────────────────
+function notify(msg) {
+  const el = document.getElementById('notif');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+// Keyboard shortcut: Escape to disable input capture
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && inputEnabled) toggleInput();
+  if (e.key === 'F11') toggleFullscreen();
+});
+</script>
+</body>
+</html>

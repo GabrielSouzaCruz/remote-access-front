@@ -1,0 +1,870 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="
+  default-src 'self';
+  script-src 'self' 'unsafe-inline';
+  style-src 'self' 'unsafe-inline' https://fonts.googleapis.com;
+  font-src 'self' https://fonts.gstatic.com;
+  connect-src ws://localhost:* http://localhost:* wss://* https://*;
+  media-src 'self' mediastream: blob:;
+  img-src 'self' data: blob:;
+">
+<title>RemoteAccess</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<style>
+/* ── Reset & Variables ─────────────────────────────────────────────────────── */
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:       #070709;
+  --bg2:      #0e0e14;
+  --bg3:      #15151e;
+  --border:   #1e1e2e;
+  --border2:  #2a2a3e;
+  --text:     #e8e8f0;
+  --muted:    #5a5a7a;
+  --accent:   #00e5b4;
+  --accent2:  #7b5ea7;
+  --red:      #ff4757;
+  --yellow:   #ffd32a;
+  --mono:     'Space Mono', monospace;
+  --sans:     'DM Sans', sans-serif;
+  --radius:   6px;
+  --glow:     0 0 20px rgba(0,229,180,0.15);
+}
+
+html, body { height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font-family: var(--sans); }
+
+/* ── Titlebar ──────────────────────────────────────────────────────────────── */
+#titlebar {
+  -webkit-app-region: drag;
+  height: 38px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px 0 20px;
+  position: fixed; top: 0; left: 0; right: 0;
+  z-index: 1000;
+}
+#titlebar .logo {
+  display: flex; align-items: center; gap: 8px;
+  font-family: var(--mono); font-size: 12px; letter-spacing: 2px;
+  color: var(--accent); text-transform: uppercase; font-weight: 700;
+}
+#titlebar .logo .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: pulse 2s ease infinite; }
+@keyframes pulse { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.4;transform:scale(.7)} }
+
+.winctrls { -webkit-app-region: no-drag; display: flex; gap: 8px; }
+.winctrls button {
+  width: 13px; height: 13px; border-radius: 50%; border: none; cursor: pointer; transition: filter 0.2s;
+}
+.winctrls button:hover { filter: brightness(1.3); }
+.winctrls .btn-close { background: #ff5f57; }
+.winctrls .btn-min   { background: #febc2e; }
+.winctrls .btn-max   { background: #28c840; }
+
+/* ── Layout ────────────────────────────────────────────────────────────────── */
+#app {
+  position: fixed; top: 38px; left: 0; right: 0; bottom: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* ── Sidebar ───────────────────────────────────────────────────────────────── */
+#sidebar {
+  width: 220px; min-width: 220px;
+  background: var(--bg2);
+  border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  padding: 24px 0;
+}
+.sidebar-section { padding: 0 16px; margin-bottom: 8px; }
+.sidebar-label { font-family: var(--mono); font-size: 9px; letter-spacing: 3px; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; padding: 0 4px; }
+.sidebar-item {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border-radius: var(--radius); cursor: pointer;
+  font-size: 13px; font-weight: 500; color: var(--muted);
+  transition: all 0.15s; position: relative;
+  border: 1px solid transparent;
+  margin-bottom: 2px;
+}
+.sidebar-item:hover { color: var(--text); background: var(--bg3); }
+.sidebar-item.active { color: var(--accent); background: rgba(0,229,180,.07); border-color: rgba(0,229,180,.15); }
+.sidebar-item .ico { font-size: 14px; width: 18px; text-align: center; }
+.sidebar-bottom { margin-top: auto; padding: 16px; }
+
+/* Server status indicator */
+.server-status {
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 12px; border-radius: var(--radius);
+  background: var(--bg3); border: 1px solid var(--border);
+  font-size: 11px; color: var(--muted); font-family: var(--mono);
+}
+.status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex-shrink: 0; transition: background 0.3s; }
+.status-dot.online { background: var(--accent); box-shadow: 0 0 6px var(--accent); }
+.status-dot.error  { background: var(--red); }
+
+/* ── Main content ──────────────────────────────────────────────────────────── */
+#content { flex: 1; overflow-y: auto; position: relative; }
+#content::-webkit-scrollbar { width: 4px; }
+#content::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+/* ── Screens ───────────────────────────────────────────────────────────────── */
+.screen { display: none; padding: 40px 48px; min-height: 100%; }
+.screen.active { display: block; }
+
+/* ── Home screen ───────────────────────────────────────────────────────────── */
+#screen-home {
+  display: none; /* overridden when active */
+  align-items: center; justify-content: center;
+  flex-direction: column;
+  min-height: 100%;
+}
+#screen-home.active { display: flex; }
+
+.home-hero {
+  text-align: center; max-width: 480px;
+}
+.home-hero h1 {
+  font-family: var(--mono); font-size: 32px; font-weight: 700;
+  letter-spacing: -1px; color: var(--text);
+  margin-bottom: 12px;
+}
+.home-hero h1 span { color: var(--accent); }
+.home-hero p { font-size: 15px; color: var(--muted); line-height: 1.6; margin-bottom: 40px; }
+
+.mode-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; width: 100%; }
+.mode-card {
+  background: var(--bg2); border: 1px solid var(--border2);
+  border-radius: 10px; padding: 28px 24px;
+  cursor: pointer; transition: all 0.2s; text-align: left;
+}
+.mode-card:hover { border-color: var(--accent); background: var(--bg3); transform: translateY(-2px); box-shadow: var(--glow); }
+.mode-card .card-icon { font-size: 28px; margin-bottom: 14px; }
+.mode-card h2 { font-size: 16px; font-weight: 600; margin-bottom: 6px; }
+.mode-card p { font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+/* ── Host screen ───────────────────────────────────────────────────────────── */
+.screen-header { margin-bottom: 32px; }
+.screen-header h2 { font-size: 22px; font-weight: 600; margin-bottom: 6px; }
+.screen-header p { font-size: 13px; color: var(--muted); }
+
+.device-card {
+  background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 28px; margin-bottom: 24px;
+}
+.device-id-row {
+  display: flex; align-items: center; gap: 16px; margin-bottom: 20px;
+}
+.device-id-display {
+  font-family: var(--mono); font-size: 28px; font-weight: 700;
+  letter-spacing: 4px; color: var(--accent);
+  flex: 1;
+}
+.device-id-display .sep { color: var(--border2); }
+
+.btn-icon {
+  width: 36px; height: 36px; border-radius: var(--radius);
+  background: var(--bg3); border: 1px solid var(--border2);
+  color: var(--muted); cursor: pointer; display: flex; align-items: center; justify-content: center;
+  font-size: 14px; transition: all 0.15s;
+}
+.btn-icon:hover { color: var(--text); border-color: var(--border2); background: var(--border); }
+
+.field-group { margin-bottom: 16px; }
+.field-label { font-size: 11px; font-family: var(--mono); letter-spacing: 2px; color: var(--muted); text-transform: uppercase; margin-bottom: 8px; display: block; }
+.field-input {
+  width: 100%; padding: 11px 14px; border-radius: var(--radius);
+  background: var(--bg3); border: 1px solid var(--border2);
+  color: var(--text); font-family: var(--mono); font-size: 14px;
+  outline: none; transition: border-color 0.15s;
+}
+.field-input:focus { border-color: var(--accent); }
+.field-input::placeholder { color: var(--muted); }
+
+/* Status badge */
+.status-badge {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: 20px;
+  font-size: 11px; font-family: var(--mono); font-weight: 700; letter-spacing: 1px;
+  text-transform: uppercase;
+}
+.status-badge.offline  { background: rgba(90,90,122,.15); color: var(--muted); border: 1px solid var(--border2); }
+.status-badge.ready    { background: rgba(0,229,180,.1); color: var(--accent); border: 1px solid rgba(0,229,180,.3); }
+.status-badge.connected{ background: rgba(0,229,180,.15); color: var(--accent); border: 1px solid rgba(0,229,180,.4); box-shadow: 0 0 12px rgba(0,229,180,.15); }
+.status-badge.error    { background: rgba(255,71,87,.1); color: var(--red); border: 1px solid rgba(255,71,87,.3); }
+.status-badge .dot { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+
+/* Buttons */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 11px 24px; border-radius: var(--radius);
+  font-family: var(--sans); font-size: 13px; font-weight: 600;
+  cursor: pointer; transition: all 0.15s; border: none; outline: none;
+}
+.btn-primary {
+  background: var(--accent); color: #000;
+}
+.btn-primary:hover { filter: brightness(1.1); transform: translateY(-1px); box-shadow: var(--glow); }
+.btn-primary:disabled { opacity: .4; cursor: not-allowed; transform: none; box-shadow: none; }
+.btn-ghost {
+  background: transparent; color: var(--muted);
+  border: 1px solid var(--border2);
+}
+.btn-ghost:hover { color: var(--text); border-color: var(--border); }
+.btn-danger { background: rgba(255,71,87,.15); color: var(--red); border: 1px solid rgba(255,71,87,.3); }
+.btn-danger:hover { background: rgba(255,71,87,.25); }
+
+.btn-row { display: flex; gap: 10px; align-items: center; }
+
+/* ── Client screen ─────────────────────────────────────────────────────────── */
+.connect-card {
+  max-width: 420px;
+  background: var(--bg2); border: 1px solid var(--border);
+  border-radius: 10px; padding: 32px;
+}
+.connect-card h3 { font-size: 16px; font-weight: 600; margin-bottom: 24px; }
+
+/* ── Incoming request modal ────────────────────────────────────────────────── */
+#incoming-modal {
+  display: none; position: fixed; inset: 0; z-index: 500;
+  background: rgba(7,7,9,.85); backdrop-filter: blur(4px);
+  align-items: center; justify-content: center;
+}
+#incoming-modal.show { display: flex; animation: fadeIn .2s ease; }
+@keyframes fadeIn { from{opacity:0;transform:scale(.96)} to{opacity:1;transform:scale(1)} }
+
+.modal-box {
+  background: var(--bg2); border: 1px solid var(--accent);
+  border-radius: 12px; padding: 36px; max-width: 380px; width: 90%;
+  box-shadow: 0 0 40px rgba(0,229,180,.2);
+}
+.modal-box .modal-icon { font-size: 36px; margin-bottom: 16px; }
+.modal-box h3 { font-size: 18px; font-weight: 600; margin-bottom: 8px; }
+.modal-box p { font-size: 13px; color: var(--muted); margin-bottom: 8px; line-height: 1.5; }
+.modal-box .client-id { font-family: var(--mono); font-size: 11px; color: var(--accent); margin-bottom: 24px; }
+
+/* ── Waiting screen ────────────────────────────────────────────────────────── */
+.waiting-center { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100%; gap: 16px; }
+.spinner {
+  width: 48px; height: 48px;
+  border: 2px solid var(--border2);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin { to{ transform: rotate(360deg); } }
+.waiting-center h3 { font-size: 16px; font-weight: 500; }
+.waiting-center p { font-size: 13px; color: var(--muted); }
+
+/* ── Settings ──────────────────────────────────────────────────────────────── */
+.settings-section { margin-bottom: 32px; }
+.settings-section h3 { font-size: 12px; font-family: var(--mono); letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin-bottom: 16px; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+
+/* ── Toast ─────────────────────────────────────────────────────────────────── */
+#toast-container { position: fixed; bottom: 24px; right: 24px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; }
+.toast {
+  padding: 12px 18px; border-radius: var(--radius);
+  font-size: 13px; font-weight: 500;
+  background: var(--bg3); border: 1px solid var(--border2); color: var(--text);
+  animation: slideIn .2s ease;
+  display: flex; align-items: center; gap: 8px;
+}
+.toast.success { border-color: rgba(0,229,180,.4); color: var(--accent); }
+.toast.error   { border-color: rgba(255,71,87,.4); color: var(--red); }
+@keyframes slideIn { from{opacity:0;transform:translateX(20px)} to{opacity:1;transform:translateX(0)} }
+
+/* ── Scrollbar ─────────────────────────────────────────────────────────────── */
+::-webkit-scrollbar { width: 4px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+/* ── Grid/Divider ──────────────────────────────────────────────────────────── */
+.divider { height: 1px; background: var(--border); margin: 24px 0; }
+.hint { font-size: 11px; color: var(--muted); margin-top: 6px; font-family: var(--mono); }
+
+/* ── Stats bar ─────────────────────────────────────────────────────────────── */
+.stats-row { display: flex; gap: 12px; flex-wrap: wrap; }
+.stat-chip {
+  padding: 6px 12px; border-radius: 4px;
+  background: var(--bg3); border: 1px solid var(--border);
+  font-family: var(--mono); font-size: 11px; color: var(--muted);
+}
+.stat-chip span { color: var(--text); margin-left: 6px; }
+</style>
+</head>
+<body>
+
+<!-- ── Title bar ─────────────────────────────────────────────────────────── -->
+<div id="titlebar">
+  <div class="logo">
+    <div class="dot"></div>
+    RemoteAccess
+  </div>
+  <div class="winctrls">
+    <button class="btn-close" onclick="eAPI.close()" title="Fechar"></button>
+    <button class="btn-min"   onclick="eAPI.minimize()" title="Minimizar"></button>
+    <button class="btn-max"   onclick="eAPI.maximize()" title="Maximizar"></button>
+  </div>
+</div>
+
+<!-- ── App layout ────────────────────────────────────────────────────────── -->
+<div id="app">
+
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <div class="sidebar-section">
+      <div class="sidebar-label">Menu</div>
+      <div class="sidebar-item" id="nav-home" onclick="navigate('home')">
+        <span class="ico">⌂</span> Início
+      </div>
+      <div class="sidebar-item" id="nav-host" onclick="navigate('host')">
+        <span class="ico">⊞</span> Compartilhar Tela
+      </div>
+      <div class="sidebar-item" id="nav-client" onclick="navigate('client')">
+        <span class="ico">⊡</span> Acessar Remoto
+      </div>
+    </div>
+    <div class="sidebar-section" style="margin-top:8px">
+      <div class="sidebar-label">Sistema</div>
+      <div class="sidebar-item" id="nav-settings" onclick="navigate('settings')">
+        <span class="ico">⚙</span> Configurações
+      </div>
+    </div>
+    <div class="sidebar-bottom">
+      <div class="server-status">
+        <div class="status-dot" id="server-dot"></div>
+        <div>
+          <div style="font-size:10px;color:var(--text)" id="server-label">Offline</div>
+          <div style="font-size:9px;margin-top:2px;opacity:.6" id="server-url-label">localhost:3000</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Content -->
+  <div id="content">
+
+    <!-- HOME -->
+    <div class="screen" id="screen-home">
+      <div class="home-hero">
+        <h1>Remote<span>Access</span></h1>
+        <p>Acesso remoto seguro com criptografia ponta a ponta. Conecte dispositivos em segundos.</p>
+        <div class="mode-cards">
+          <div class="mode-card" onclick="navigate('host')">
+            <div class="card-icon">🖥️</div>
+            <h2>Compartilhar Tela</h2>
+            <p>Permita que outro usuário acesse e controle esta máquina remotamente.</p>
+          </div>
+          <div class="mode-card" onclick="navigate('client')">
+            <div class="card-icon">🔗</div>
+            <h2>Acessar Remoto</h2>
+            <p>Conecte-se a outra máquina usando o Device ID e senha de acesso.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- HOST -->
+    <div class="screen" id="screen-host">
+      <div class="screen-header">
+        <h2>Compartilhar Tela</h2>
+        <p>Forneça o Device ID e senha para o usuário remoto.</p>
+      </div>
+
+      <div class="device-card">
+        <div class="field-label">Seu Device ID</div>
+        <div class="device-id-row">
+          <div class="device-id-display" id="display-device-id">
+            <span id="did-part1">---</span><span class="sep">-</span><span id="did-part2">---</span><span class="sep">-</span><span id="did-part3">---</span>
+          </div>
+          <button class="btn-icon" onclick="copyDeviceId()" title="Copiar">⎘</button>
+          <button class="btn-icon" onclick="refreshDevice()" title="Novo ID">↺</button>
+        </div>
+
+        <div class="field-group">
+          <label class="field-label">Senha de Acesso</label>
+          <div style="display:flex;gap:8px">
+            <input class="field-input" id="host-password" type="text" placeholder="Gerada automaticamente" readonly style="flex:1">
+            <button class="btn-icon" onclick="copyPassword()" title="Copiar senha">⎘</button>
+          </div>
+          <div class="hint">Compartilhe esta senha com quem vai se conectar</div>
+        </div>
+      </div>
+
+      <div style="display:flex;align-items:center;gap:16px;margin-bottom:24px">
+        <span id="host-status-badge" class="status-badge offline"><span class="dot"></span> Offline</span>
+        <button class="btn btn-primary" id="btn-host-activate" onclick="activateHost()">Ativar</button>
+        <button class="btn btn-danger" id="btn-host-stop" onclick="stopHost()" style="display:none">Parar</button>
+      </div>
+
+      <div id="host-connected-info" style="display:none">
+        <div class="divider"></div>
+        <div class="field-label" style="margin-bottom:12px">Sessão Ativa</div>
+        <div class="stats-row" id="host-stats-row">
+          <div class="stat-chip">Latência<span id="stat-rtt">--</span> ms</div>
+          <div class="stat-chip">Enviado<span id="stat-sent">0</span> KB</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- CLIENT -->
+    <div class="screen" id="screen-client">
+      <div class="screen-header">
+        <h2>Acessar Remoto</h2>
+        <p>Digite o Device ID e senha fornecidos pelo host.</p>
+      </div>
+      <div class="connect-card">
+        <div class="field-group">
+          <label class="field-label">Device ID do Host</label>
+          <input class="field-input" id="target-device-id" type="text" placeholder="000-000-000" maxlength="11" oninput="formatDeviceId(this)">
+        </div>
+        <div class="field-group">
+          <label class="field-label">Senha</label>
+          <input class="field-input" id="client-password" type="password" placeholder="••••••••">
+        </div>
+        <div class="btn-row" style="margin-top:24px">
+          <button class="btn btn-primary" id="btn-connect" onclick="connectToHost()">Conectar</button>
+        </div>
+        <div id="client-error" style="display:none;margin-top:16px;color:var(--red);font-size:12px;font-family:var(--mono)"></div>
+      </div>
+    </div>
+
+    <!-- WAITING -->
+    <div class="screen" id="screen-waiting">
+      <div class="waiting-center">
+        <div class="spinner"></div>
+        <h3 id="waiting-title">Aguardando aprovação...</h3>
+        <p id="waiting-sub">O host precisa aceitar sua conexão.</p>
+        <button class="btn btn-ghost" onclick="cancelConnection()" style="margin-top:16px">Cancelar</button>
+      </div>
+    </div>
+
+    <!-- SETTINGS -->
+    <div class="screen" id="screen-settings">
+      <div class="screen-header">
+        <h2>Configurações</h2>
+        <p>Servidor e preferências de conexão.</p>
+      </div>
+      <div class="settings-section">
+        <h3>Servidor</h3>
+        <div class="field-group">
+          <label class="field-label">URL do Servidor WebSocket</label>
+          <input class="field-input" id="cfg-ws-url" type="text" placeholder="ws://localhost:3000/signal">
+          <div class="hint">Endereço do servidor de sinalização</div>
+        </div>
+        <div class="field-group">
+          <label class="field-label">URL da API REST</label>
+          <input class="field-input" id="cfg-api-url" type="text" placeholder="http://localhost:3000">
+        </div>
+        <button class="btn btn-primary" onclick="saveSettings()" style="margin-top:8px">Salvar</button>
+      </div>
+
+      <div class="settings-section">
+        <h3>Status dos Serviços</h3>
+        <div class="stats-row" id="services-status">
+          <div class="stat-chip">Backend<span id="svc-backend">—</span></div>
+          <div class="stat-chip">WebSocket<span id="svc-ws">—</span></div>
+          <div class="stat-chip">Relay TCP<span id="svc-relay">—</span></div>
+        </div>
+        <button class="btn btn-ghost" onclick="checkServices()" style="margin-top:16px;font-size:12px">Verificar Serviços</button>
+      </div>
+    </div>
+
+  </div><!-- /content -->
+</div><!-- /app -->
+
+<!-- ── Incoming connection modal ──────────────────────────────────────────── -->
+<div id="incoming-modal">
+  <div class="modal-box">
+    <div class="modal-icon">📞</div>
+    <h3>Conexão Solicitada</h3>
+    <p>Um usuário quer acessar esta máquina:</p>
+    <div class="client-id" id="modal-client-id">ID: ---</div>
+    <div class="btn-row">
+      <button class="btn btn-primary" style="flex:1" onclick="acceptConnection()">Aceitar</button>
+      <button class="btn btn-danger" style="flex:1" onclick="rejectConnection()">Recusar</button>
+    </div>
+  </div>
+</div>
+
+<!-- ── Toast container ────────────────────────────────────────────────────── -->
+<div id="toast-container"></div>
+
+<!-- ── Scripts ────────────────────────────────────────────────────────────── -->
+<script src="js/state.js"></script>
+<script src="js/api.js"></script>
+<script src="js/signaling.js"></script>
+<script src="js/webrtc.js"></script>
+<script>
+// ── Globals ────────────────────────────────────────────────────────────────
+const eAPI = window.electronAPI || {};
+let signaling = null;
+let pendingSession = null;  // { sessionId } — incoming request
+let activeSession = null;   // current active session info
+
+// ── Navigation ─────────────────────────────────────────────────────────────
+function navigate(screen) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('.sidebar-item').forEach(i => i.classList.remove('active'));
+
+  const el = document.getElementById('screen-' + screen);
+  if (el) el.classList.add('active');
+  const nav = document.getElementById('nav-' + screen);
+  if (nav) nav.classList.add('active');
+}
+
+// ── Toast ──────────────────────────────────────────────────────────────────
+function toast(msg, type = '') {
+  const t = document.createElement('div');
+  t.className = 'toast ' + type;
+  t.textContent = msg;
+  document.getElementById('toast-container').appendChild(t);
+  setTimeout(() => t.remove(), 3500);
+}
+
+// ── Format device ID input ─────────────────────────────────────────────────
+function formatDeviceId(input) {
+  let v = input.value.replace(/[^0-9]/g, '');
+  if (v.length > 9) v = v.slice(0, 9);
+  const parts = [v.slice(0,3), v.slice(3,6), v.slice(6,9)].filter(Boolean);
+  input.value = parts.join('-');
+}
+
+// ── Load/save settings ─────────────────────────────────────────────────────
+async function loadSettings() {
+  if (!eAPI.configGet) return;
+  const cfg = await eAPI.configGet();
+  if (cfg?.wsUrl) document.getElementById('cfg-ws-url').value = cfg.wsUrl;
+  if (cfg?.apiUrl) {
+    document.getElementById('cfg-api-url').value = cfg.apiUrl;
+    window.api = new ApiClient(cfg.apiUrl);
+    document.getElementById('server-url-label').textContent = cfg.apiUrl.replace('http://', '');
+  }
+  if (cfg?.wsUrl) {
+    window.api.baseUrl = cfg.apiUrl || 'http://localhost:3000';
+  }
+}
+
+async function saveSettings() {
+  const wsUrl  = document.getElementById('cfg-ws-url').value.trim()  || 'ws://localhost:3000/signal';
+  const apiUrl = document.getElementById('cfg-api-url').value.trim() || 'http://localhost:3000';
+  await eAPI.configSet?.('wsUrl', wsUrl);
+  await eAPI.configSet?.('apiUrl', apiUrl);
+  window.api = new ApiClient(apiUrl);
+  document.getElementById('server-url-label').textContent = apiUrl.replace('http://', '');
+  toast('Configurações salvas!', 'success');
+}
+
+// ── Server status ──────────────────────────────────────────────────────────
+function setServerStatus(status) {
+  const dot = document.getElementById('server-dot');
+  const label = document.getElementById('server-label');
+  dot.className = 'status-dot ' + (status === 'online' ? 'online' : status === 'error' ? 'error' : '');
+  label.textContent = status === 'online' ? 'Conectado' : status === 'error' ? 'Erro' : 'Offline';
+}
+
+async function checkServices() {
+  try {
+    await window.api.health();
+    document.getElementById('svc-backend').textContent = ' ✓';
+    document.getElementById('svc-backend').style.color = 'var(--accent)';
+    toast('Backend online!', 'success');
+  } catch {
+    document.getElementById('svc-backend').textContent = ' ✗';
+    document.getElementById('svc-backend').style.color = 'var(--red)';
+    toast('Backend offline', 'error');
+  }
+}
+
+// ── Host: load or create device ────────────────────────────────────────────
+async function loadOrCreateDevice() {
+  let deviceId = await eAPI.configGet?.('deviceId');
+  let password = await eAPI.configGet?.('password');
+
+  if (!deviceId) {
+    try {
+      const reg = await window.api.register({ alias: (await eAPI.getSystemInfo?.())?.hostname || 'Desktop' });
+      deviceId = reg.deviceId;
+      password = reg.temporaryPassword;
+      await eAPI.configSet?.('deviceId', deviceId);
+      await eAPI.configSet?.('password', password);
+    } catch (e) {
+      toast('Servidor offline — verifique as configurações', 'error');
+      return;
+    }
+  }
+
+  const [p1, p2, p3] = deviceId.split('-');
+  document.getElementById('did-part1').textContent = p1 || '---';
+  document.getElementById('did-part2').textContent = p2 || '---';
+  document.getElementById('did-part3').textContent = p3 || '---';
+  document.getElementById('host-password').value = password || '';
+  window._hostDeviceId = deviceId;
+  window._hostPassword = password;
+}
+
+async function refreshDevice() {
+  await eAPI.configSet?.('deviceId', null);
+  await eAPI.configSet?.('password', null);
+  await loadOrCreateDevice();
+  toast('Novo Device ID gerado', 'success');
+}
+
+function copyDeviceId() {
+  navigator.clipboard.writeText(window._hostDeviceId || '');
+  toast('Device ID copiado!');
+}
+function copyPassword() {
+  navigator.clipboard.writeText(document.getElementById('host-password').value);
+  toast('Senha copiada!');
+}
+
+// ── Host: activate (register on signaling + connect WS) ───────────────────
+async function activateHost() {
+  const deviceId = window._hostDeviceId;
+  const password = document.getElementById('host-password').value;
+  if (!deviceId || !password) { toast('Registre o dispositivo primeiro', 'error'); return; }
+
+  document.getElementById('btn-host-activate').disabled = true;
+  setHostStatus('connecting');
+
+  try {
+    const auth = await window.api.authenticate(deviceId, password);
+    window._token = auth.token;
+
+    const cfg = await eAPI.configGet?.();
+    const wsUrl = cfg?.wsUrl || 'ws://localhost:3000/signal';
+    signaling = new SignalingClient(wsUrl);
+
+    signaling.on('connected', () => {
+      signaling.send('REGISTER_HOST', { deviceId, token: window._token });
+      setServerStatus('online');
+    });
+    signaling.on('disconnected', () => {
+      setServerStatus('offline');
+      setHostStatus('offline');
+    });
+    signaling.on('HOST_READY', () => {
+      setHostStatus('ready');
+      document.getElementById('btn-host-stop').style.display = '';
+      document.getElementById('btn-host-activate').style.display = 'none';
+      toast('Host ativo — aguardando conexões', 'success');
+    });
+    signaling.on('INCOMING_CONNECTION', (msg) => {
+      pendingSession = msg;
+      document.getElementById('modal-client-id').textContent = 'ID: ' + msg.clientId;
+      document.getElementById('incoming-modal').classList.add('show');
+    });
+    signaling.on('ICE_CANDIDATE', async (msg) => {
+      await window._webrtc?.addIceCandidate(msg.candidate);
+    });
+    signaling.on('SDP_OFFER', async (msg) => {
+      await window._webrtc?.handleOffer(msg.sdp);
+    });
+    signaling.on('DISCONNECT', (msg) => {
+      toast('Sessão encerrada pelo cliente', '');
+      setHostStatus('ready');
+      document.getElementById('host-connected-info').style.display = 'none';
+      window._webrtc?.destroy();
+    });
+    signaling.on('ERROR', (msg) => toast('Erro: ' + msg.message, 'error'));
+    signaling.connect(window._token);
+  } catch (e) {
+    toast('Falha ao ativar: ' + e.message, 'error');
+    document.getElementById('btn-host-activate').disabled = false;
+    setHostStatus('offline');
+  }
+}
+
+function stopHost() {
+  signaling?.disconnect();
+  setHostStatus('offline');
+  setServerStatus('offline');
+  document.getElementById('btn-host-stop').style.display = 'none';
+  document.getElementById('btn-host-activate').style.display = '';
+  document.getElementById('btn-host-activate').disabled = false;
+  toast('Host desativado');
+}
+
+function setHostStatus(s) {
+  const badge = document.getElementById('host-status-badge');
+  const labels = { offline: 'Offline', connecting: 'Conectando...', ready: 'Aguardando', connected: 'Conectado', error: 'Erro' };
+  badge.className = 'status-badge ' + s;
+  badge.innerHTML = '<span class="dot"></span> ' + (labels[s] || s);
+}
+
+// ── Incoming connection ────────────────────────────────────────────────────
+async function acceptConnection() {
+  if (!pendingSession) return;
+  document.getElementById('incoming-modal').classList.remove('show');
+  signaling.send('ACCEPT_CONNECTION', { sessionId: pendingSession.sessionId });
+
+  // Setup WebRTC as host
+  const { data: iceData } = await window.api.getIceServers(window._token).catch(() => ({ data: null }));
+  const iceServers = pendingSession.iceServers || [];
+
+  window._webrtc = new WebRTCService(signaling, pendingSession.sessionId);
+  window._webrtc.init(iceServers);
+  window._webrtc.onStateChange(({ state }) => {
+    if (state === 'connected') {
+      setHostStatus('connected');
+      document.getElementById('host-connected-info').style.display = '';
+      toast('Sessão estabelecida!', 'success');
+    }
+  });
+  window._webrtc.onStats((s) => {
+    document.getElementById('stat-rtt').textContent = s.rtt ?? '--';
+    document.getElementById('stat-sent').textContent = Math.round((s.bytesSent || 0) / 1024);
+  });
+
+  // Get screen sources and start streaming
+  const sources = await eAPI.getScreenSources?.() || [];
+  if (sources.length > 0) {
+    try {
+      await window._webrtc.startHostStream(sources[0].id);
+      toast('Compartilhando tela...', 'success');
+    } catch (e) {
+      toast('Erro ao capturar tela: ' + e.message, 'error');
+    }
+  } else {
+    toast('Nenhuma fonte de tela encontrada', 'error');
+  }
+
+  pendingSession = null;
+}
+
+function rejectConnection() {
+  if (!pendingSession) return;
+  signaling.send('REJECT_CONNECTION', { sessionId: pendingSession.sessionId, reason: 'USER_DECLINED' });
+  document.getElementById('incoming-modal').classList.remove('show');
+  pendingSession = null;
+  toast('Conexão recusada');
+}
+
+// ── Client: connect ────────────────────────────────────────────────────────
+async function connectToHost() {
+  const targetId = document.getElementById('target-device-id').value.trim();
+  const password = document.getElementById('client-password').value;
+  const errEl = document.getElementById('client-error');
+  errEl.style.display = 'none';
+
+  if (!targetId.match(/^\d{3}-\d{3}-\d{3}$/)) {
+    errEl.textContent = 'Device ID inválido (formato: 000-000-000)'; errEl.style.display = ''; return;
+  }
+  if (!password) { errEl.textContent = 'Senha obrigatória'; errEl.style.display = ''; return; }
+
+  document.getElementById('btn-connect').disabled = true;
+
+  try {
+    // Register a client device if we don't have one
+    let clientDeviceId = await eAPI.configGet?.('clientDeviceId');
+    let clientPassword = await eAPI.configGet?.('clientPassword');
+    if (!clientDeviceId) {
+      const reg = await window.api.register({ alias: 'Client' });
+      clientDeviceId = reg.deviceId;
+      clientPassword = reg.temporaryPassword;
+      await eAPI.configSet?.('clientDeviceId', clientDeviceId);
+      await eAPI.configSet?.('clientPassword', clientPassword);
+    }
+
+    // Authenticate the target device (this proves the client knows the host's password)
+    const auth = await window.api.authenticate(targetId, password);
+    window._clientToken = auth.token;
+    window._targetDeviceId = targetId;
+
+    const cfg = await eAPI.configGet?.();
+    const wsUrl = cfg?.wsUrl || 'ws://localhost:3000/signal';
+    signaling = new SignalingClient(wsUrl);
+
+    signaling.on('connected', () => {
+      setServerStatus('online');
+      // Request connection after brief delay
+      setTimeout(() => {
+        signaling.send('REQUEST_CONNECTION', { targetDeviceId: targetId, token: window._clientToken });
+      }, 400);
+    });
+    signaling.on('WAITING_FOR_HOST', (msg) => {
+      window._clientSessionId = msg.sessionId;
+      navigate('waiting');
+    });
+    signaling.on('CONNECTION_ACCEPTED', async (msg) => {
+      navigate('waiting');
+      document.getElementById('waiting-title').textContent = 'Estabelecendo conexão...';
+      document.getElementById('waiting-sub').textContent  = 'Negociando WebRTC...';
+
+      window._webrtc = new WebRTCService(signaling, msg.sessionId);
+      window._webrtc.init(msg.iceServers || []);
+      window._webrtc.onTrack((ev) => {
+        // Open session window and pass stream
+        eAPI.openSessionWindow?.(msg.sessionId);
+        // Store stream for session window
+        window._remoteStream = ev.streams[0];
+        toast('Tela remota recebida!', 'success');
+      });
+      window._webrtc.onStateChange(({ state }) => {
+        if (state === 'connected') {
+          toast('Conectado ao host!', 'success');
+        }
+        if (state === 'failed') {
+          toast('Conexão falhou — verifique a rede', 'error');
+          navigate('client');
+        }
+      });
+      window._webrtc.init(msg.iceServers || []);
+    });
+    signaling.on('CONNECTION_REJECTED', (msg) => {
+      navigate('client');
+      errEl.textContent = 'Conexão recusada pelo host: ' + msg.reason;
+      errEl.style.display = '';
+      document.getElementById('btn-connect').disabled = false;
+    });
+    signaling.on('ICE_CANDIDATE', async (msg) => {
+      await window._webrtc?.addIceCandidate(msg.candidate);
+    });
+    signaling.on('SDP_ANSWER', async (msg) => {
+      await window._webrtc?.handleAnswer(msg.sdp);
+    });
+    signaling.on('ERROR', (msg) => {
+      navigate('client');
+      errEl.textContent = msg.message; errEl.style.display = '';
+      document.getElementById('btn-connect').disabled = false;
+    });
+    signaling.on('disconnected', () => setServerStatus('offline'));
+    signaling.connect(window._clientToken);
+
+  } catch (e) {
+    errEl.textContent = e.message || 'Falha na conexão';
+    errEl.style.display = '';
+    document.getElementById('btn-connect').disabled = false;
+  }
+}
+
+function cancelConnection() {
+  if (window._clientSessionId) {
+    signaling?.send('DISCONNECT', { sessionId: window._clientSessionId, reason: 'CANCELLED' });
+  }
+  signaling?.disconnect();
+  navigate('client');
+  document.getElementById('btn-connect').disabled = false;
+}
+
+// ── Init ───────────────────────────────────────────────────────────────────
+(async () => {
+  await loadSettings();
+  await loadOrCreateDevice();
+  navigate('home');
+
+  // Prefill settings fields
+  const cfg = await eAPI.configGet?.() || {};
+  document.getElementById('cfg-ws-url').value  = cfg.wsUrl  || 'ws://localhost:3000/signal';
+  document.getElementById('cfg-api-url').value = cfg.apiUrl || 'http://localhost:3000';
+})();
+</script>
+</body>
+</html>
